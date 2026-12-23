@@ -84,19 +84,20 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now pigpiod
 ```
 
-Confirm `pigpiod` is bound strictly to loopback (`127.0.0.1:8888`):
+Confirm `pigpiod` is bound strictly to loopback (`[::1]:8888` or `127.0.0.1:8888`):
 
 ```sh
-ss -tlnp | grep 8888
+sudo ss -tlnp | grep 8888
 ```
 
 ### 6. Generate TLS certificates and authentication credentials
 
-Generate a private local Root CA and server certificate using your Pi's static IP address and hostname:
+Generate a private local Root CA (valid 50 years by default) and server certificate (valid 825 days for Safari/iOS compatibility) using your Pi's static IP address and hostname:
 
 ```sh
 sudo ./scripts/generate_certs.sh <RASPBERRY_PI_IP> <PI_HOSTNAME> /etc/mitsubishi-ilp/tls
 ```
+*(When renewing `server.crt` later, re-running this script reuses the existing `ca.crt` so Home Assistant and trusted browsers require no reconfiguration.)*
 
 Provision the API Bearer token, session signing key, and initial Web UI admin password:
 
@@ -267,7 +268,7 @@ All `/air_pump/*` endpoints require either `Authorization: Bearer <API_TOKEN>` *
 
 ```text
 Home Assistant  ──HTTPS :8443 (CA-verified, Bearer token)──▶  Uvicorn + FastAPI (user: ilp)
-Browser (/ui)   ──HTTPS :8443 (HttpOnly/SameSite cookie)───▶    ├── 127.0.0.1:8888 ──▶ pigpiod -l (GPIO IR)
+Browser (/ui)   ──HTTPS :8443 (HttpOnly/SameSite cookie)───▶    ├── localhost:8888 ──▶ pigpiod -l (GPIO IR)
                                                                 ├── Read-only  ──▶ /sys/bus/w1/... (DS1820)
                                                                 ├── Read-only  ──▶ /etc/mitsubishi-ilp/secrets.env
                                                                 └── Read-write ──▶ /var/lib/mitsubishi-ilp/ui_auth.json
@@ -276,7 +277,7 @@ Browser (/ui)   ──HTTPS :8443 (HttpOnly/SameSite cookie)───▶    ├�
 - **Why no default password?** Shipping a hardcoded default password creates a common vulnerability if left unchanged. Instead, the server fails closed on startup until `scripts/setup_auth.py` creates `secrets.env` and `ui_auth.json`.
 - **Why two separate credentials (`API_TOKEN` vs. UI password)?** Home Assistant authenticates machine-to-machine with a long-lived Bearer token, while browsers use an `HttpOnly; Secure; SameSite=Strict` HMAC-signed cookie (`password_version.session_id.expires.signature`). Changing the UI password increments `password_version`, immediately invalidating all other browser sessions without breaking Home Assistant automations.
 - **Why `hashlib.scrypt`?** It is memory-hard and ships in Python's standard library OpenSSL bindings — avoiding slow or fragile C-extension wheel builds on ARMv6 (Raspberry Pi Zero W).
-- **Why `pigpiod -l` instead of direct `libpigpio.so`?** Loading `libpigpio.so` directly via `ctypes` requires `/dev/mem` (`root`) access inside the web server process. Delegating waveform transmission to `pigpiod -l` (bound strictly to `127.0.0.1:8888`) lets FastAPI/Uvicorn run as an unprivileged `ilp` user with `ProtectSystem=strict` and `NoNewPrivileges=yes`.
+- **Why `pigpiod -l` instead of direct `libpigpio.so`?** Loading `libpigpio.so` directly via `ctypes` requires `/dev/mem` (`root`) access inside the web server process. Delegating waveform transmission to `pigpiod -l` (bound strictly to loopback `localhost:8888`, using chunked `wave_chain` DMA loops) lets FastAPI/Uvicorn run as an unprivileged `ilp` user with `ProtectSystem=strict` and `NoNewPrivileges=yes`.
 - **Credits:** The Mitsubishi IR waveform encoding in `src/ir_sender/` is adapted from [Ericmas001/HVAC-IR-Control](https://github.com/Ericmas001/HVAC-IR-Control).
 
 ## Home Assistant Integration
