@@ -110,9 +110,12 @@ Save the two values you will need for clients:
 
 ### 7. Install and start the systemd service
 
-*(If you cloned the repository somewhere other than `/home/pi/mitsubishi-ilp-ir-control`, update the paths in `deploy/mitsubishi-ilp.service` first. Ensure the `ilp` user can traverse your clone directory, e.g., `chmod o+rx ~` if your home directory is `0700`.)*
+*(If you cloned the repository somewhere other than `/home/pi/mitsubishi-ilp-ir-control`, update the paths in `deploy/mitsubishi-ilp.service` first.)*
 
 ```sh
+# Allow the unprivileged 'ilp' user to traverse your home directory (required on Bookworm where ~ is 0700)
+chmod o+x "$HOME"
+
 sudo cp deploy/mitsubishi-ilp.service /etc/systemd/system/mitsubishi-ilp.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now mitsubishi-ilp.service
