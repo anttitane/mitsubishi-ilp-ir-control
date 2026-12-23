@@ -134,6 +134,13 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+secrets.env
+ui_auth.json
+*.key
+*.pem
+*.crt
+*.csr
+*.srl
 
 # Spyder project settings
 .spyderproject

@@ -1,0 +1,39 @@
+[Unit]
+Description=Mitsubishi ILP IR Control API (HTTPS, non-root)
+After=network-online.target pigpiod.service
+Wants=network-online.target pigpiod.service
+
+[Service]
+Type=simple
+User=ilp
+Group=ilp
+WorkingDirectory=/home/pi/mitsubishi-ilp-ir-control/src
+EnvironmentFile=/etc/mitsubishi-ilp/secrets.env
+Environment="PATH=/home/pi/mitsubishi-ilp-ir-control/src/venv/bin:/usr/bin:/bin"
+Environment="PIGPIO_HOST=127.0.0.1"
+Environment="PIGPIO_PORT=8888"
+ExecStart=/home/pi/mitsubishi-ilp-ir-control/src/venv/bin/uvicorn main:app \
+  --host 0.0.0.0 \
+  --port 8443 \
+  --ssl-certfile /etc/mitsubishi-ilp/tls/server.crt \
+  --ssl-keyfile /etc/mitsubishi-ilp/tls/server.key \
+  --no-server-header
+Restart=on-failure
+RestartSec=5
+
+# Systemd sandboxing (least privilege)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/mitsubishi-ilp
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

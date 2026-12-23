@@ -1,22 +1,41 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import "./App.css";
-import API, { AirPumpSettings } from "./api";
-import { TEMPERATURE, MODES, FAN_SPEEDS, VERTICAL_MODES, HORIZONTAL_MODES, FanSpeed, VerticalMode, HorizontalMode, OperatingMode } from "./constants";
-import { ModeSelector, DropdownSelect, TemperatureControl, Notification, Option } from "./components";
+import API, { AirPumpSettings, setUnauthorizedHandler } from "./api";
+import {
+  TEMPERATURE,
+  MODES,
+  FAN_SPEEDS,
+  VERTICAL_MODES,
+  HORIZONTAL_MODES,
+  FanSpeed,
+  VerticalMode,
+  HorizontalMode,
+  OperatingMode,
+} from "./constants";
+import {
+  ModeSelector,
+  DropdownSelect,
+  TemperatureControl,
+  Notification,
+  LoginForm,
+  ChangePasswordDialog,
+  Option,
+} from "./components";
 
-/**
- * Interface for notification state
- */
 interface NotificationState {
   message: string;
   type: "success" | "error" | "info";
 }
 
-/**
- * Main application component for the Mitsubishi Air Pump Control
- */
 const AirPumpControl: React.FC = () => {
-  // State management with typed state variables
+  // Authentication state
+  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [isPasswordDialogOpen, setIsPasswordDialogOpen] = useState<boolean>(false);
+
+  // HVAC control state
   const [mode, setMode] = useState<OperatingMode>(MODES.HEAT);
   const [temperature, setTemperature] = useState<number>(TEMPERATURE.DEFAULT);
   const [fanSpeed, setFanSpeed] = useState<FanSpeed>(FAN_SPEEDS[0].value);
@@ -24,34 +43,63 @@ const AirPumpControl: React.FC = () => {
   const [horizontalMode, setHorizontalMode] = useState<HorizontalMode>(HORIZONTAL_MODES[3].value);
   const [notification, setNotification] = useState<NotificationState | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [isStateLoading, setIsStateLoading] = useState<boolean>(true);
+  const [isStateLoading, setIsStateLoading] = useState<boolean>(false);
   const [roomTemperature, setRoomTemperature] = useState<number | null>(null);
   const [isTemperatureLoading, setIsTemperatureLoading] = useState<boolean>(false);
   const [shouldDisplayTemperature, setShouldDisplayTemperature] = useState<boolean>(true);
-  
-  // Create mutable options arrays for the dropdown components
+
   const fanSpeedOptions = FAN_SPEEDS as readonly Option<FanSpeed>[];
   const verticalModeOptions = VERTICAL_MODES as readonly Option<VerticalMode>[];
   const horizontalModeOptions = HORIZONTAL_MODES as readonly Option<HorizontalMode>[];
-  
-  // Fetch current state when component mounts
+
+  const showNotification = useCallback(
+    (message: string, type: "success" | "error" | "info" = "info"): void => {
+      setNotification({ message, type });
+    },
+    []
+  );
+
+  // Auto-dismiss notifications after 5 seconds
   useEffect(() => {
-    fetchCurrentState();
-    fetchRoomTemperature();
-    
-    // Refresh room temperature every minute
-    const temperatureInterval = setInterval(fetchRoomTemperature, 60000);
-    
-    return () => {
-      clearInterval(temperatureInterval);
-    };
+    if (!notification) return;
+    const timer = setTimeout(() => setNotification(null), 5000);
+    return () => clearTimeout(timer);
+  }, [notification]);
+
+  // Register global 401 handler
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setIsAuthenticated(false);
+      setIsPasswordDialogOpen(false);
+      setLoginError("Your session has expired. Please sign in again.");
+    });
+    return () => setUnauthorizedHandler(null);
   }, []);
 
-  const fetchCurrentState = async (): Promise<void> => {
+  // Initial auth check
+  useEffect(() => {
+    const checkAuth = async () => {
+      setIsAuthChecking(true);
+      try {
+        const authed = await API.getAuthStatus();
+        setIsAuthenticated(authed);
+      } catch (error) {
+        setIsAuthenticated(false);
+        setLoginError(
+          error instanceof Error ? error.message : "Unable to reach controller"
+        );
+      } finally {
+        setIsAuthChecking(false);
+      }
+    };
+    checkAuth();
+  }, []);
+
+  const fetchCurrentState = useCallback(async (): Promise<void> => {
     setIsStateLoading(true);
     try {
       const response = await API.getState();
-      
+
       if (response.status === "success" && response.details) {
         const state = response.details;
         if (state.mode) {
@@ -73,30 +121,28 @@ const AirPumpControl: React.FC = () => {
         }
       }
     } catch (error) {
-      showNotification(`Error fetching current state: ${error instanceof Error ? error.message : 'Unknown error'}`, "error");
+      showNotification(
+        `Error fetching current state: ${error instanceof Error ? error.message : "Unknown error"}`,
+        "error"
+      );
     } finally {
       setIsStateLoading(false);
     }
-  };
-  
-  const fetchRoomTemperature = async (): Promise<void> => {
+  }, [showNotification]);
+
+  const fetchRoomTemperature = useCallback(async (): Promise<void> => {
     setIsTemperatureLoading(true);
-    
     try {
       const response = await API.getRoomTemperature();
       if (response.status === "success" && response.details) {
-        // Set temperature value if available
-        if (response.details.temperature) {
+        if (response.details.temperature !== undefined && response.details.temperature !== null) {
           setRoomTemperature(response.details.temperature);
         } else {
           setRoomTemperature(null);
         }
-        
-        // Set UI display preference based on server configuration
         setShouldDisplayTemperature(!!response.details.display_in_ui);
       } else {
         setRoomTemperature(null);
-        // If error response still contains display_in_ui setting
         if (response.details?.display_in_ui !== undefined) {
           setShouldDisplayTemperature(!!response.details.display_in_ui);
         }
@@ -107,77 +153,147 @@ const AirPumpControl: React.FC = () => {
     } finally {
       setIsTemperatureLoading(false);
     }
+  }, []);
+
+  // Fetch state & temperature once authenticated
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    fetchCurrentState();
+    fetchRoomTemperature();
+
+    const temperatureInterval = setInterval(fetchRoomTemperature, 60000);
+    return () => clearInterval(temperatureInterval);
+  }, [isAuthenticated, fetchCurrentState, fetchRoomTemperature]);
+
+  const handleLogin = async (password: string): Promise<void> => {
+    setIsLoggingIn(true);
+    setLoginError(null);
+    try {
+      await API.login(password);
+      setIsAuthenticated(true);
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "Sign in failed");
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async (): Promise<void> => {
+    try {
+      await API.logout();
+    } catch (error) {
+      console.error("Logout request failed:", error);
+    } finally {
+      setIsAuthenticated(false);
+      setIsPasswordDialogOpen(false);
+      setLoginError(null);
+    }
+  };
+
+  const handleChangePassword = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<void> => {
+    const response = await API.changePassword(currentPassword, newPassword);
+    showNotification(response.message || "Password updated", "success");
   };
 
   const handleTemperatureIncrement = (): void => {
-    setTemperature(prev => Math.min(TEMPERATURE.MAX, prev + 1));
+    setTemperature((prev) => Math.min(TEMPERATURE.MAX, prev + 1));
   };
-  
+
   const handleTemperatureDecrement = (): void => {
-    setTemperature(prev => Math.max(TEMPERATURE.MIN, prev - 1));
+    setTemperature((prev) => Math.max(TEMPERATURE.MIN, prev - 1));
   };
-  
-  const showNotification = (message: string, type: "success" | "error" | "info" = "info"): void => {
-    setNotification({ message, type });
-    
-    // Auto-dismiss notifications after 5 seconds
-    setTimeout(() => {
-      setNotification(null);
-    }, 5000);
-  };
-  
+
   const handleModeChange = (newMode: OperatingMode): void => {
     setMode(newMode);
   };
-  
+
   const sendCommand = async (): Promise<void> => {
     setIsLoading(true);
-    
     try {
       if (mode === MODES.OFF) {
         const response = await API.turnOff();
-        showNotification(response.status, "success");
+        showNotification(response.message || response.status, "success");
       } else {
         const settings: AirPumpSettings = {
-          temperature: temperature,
+          temperature,
           fan_speed: fanSpeed,
           vertical_mode: verticalMode,
-          horizontal_mode: horizontalMode
+          horizontal_mode: horizontalMode,
         };
-        
         const response = await API.sendCommand(mode, settings);
-        showNotification(`Command sent successfully: ${response.status}`, "success");
+        showNotification(`Command sent: ${response.message || response.status}`, "success");
       }
-      
-      // Refresh the state after sending command
       await fetchCurrentState();
     } catch (error) {
-      showNotification(`Error: ${error instanceof Error ? error.message : 'Unknown error'}`, "error");
+      showNotification(
+        `Error: ${error instanceof Error ? error.message : "Unknown error"}`,
+        "error"
+      );
     } finally {
       setIsLoading(false);
     }
   };
 
+  if (isAuthChecking) {
+    return (
+      <div className="control-panel">
+        <p>Checking session...</p>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <LoginForm
+        onLogin={handleLogin}
+        isSubmitting={isLoggingIn}
+        errorMessage={loginError}
+      />
+    );
+  }
+
   if (isStateLoading) {
-    return <div className="control-panel"><p>Loading current state...</p></div>;
+    return (
+      <div className="control-panel">
+        <p>Loading current state...</p>
+      </div>
+    );
   }
 
   return (
     <div className="container">
       <div className="control-panel">
-        <div className="brand-name top-left">MITSUBISHI</div>
-        
-        <TemperatureControl 
+        <div className="panel-header">
+          <div className="brand-name">MITSUBISHI</div>
+          <div className="header-actions">
+            <button
+              type="button"
+              className="header-action-button"
+              onClick={() => setIsPasswordDialogOpen(true)}
+            >
+              Password
+            </button>
+            <button
+              type="button"
+              className="header-action-button logout-button"
+              onClick={handleLogout}
+            >
+              Log out
+            </button>
+          </div>
+        </div>
+
+        <TemperatureControl
           temperature={temperature}
           onIncrement={handleTemperatureIncrement}
           onDecrement={handleTemperatureDecrement}
         />
-        
-        <ModeSelector 
-          currentMode={mode} 
-          onSelectMode={handleModeChange} 
-        />
-        
+
+        <ModeSelector currentMode={mode} onSelectMode={handleModeChange} />
+
         <div className={`dropdowns ${mode === MODES.OFF ? "disabled" : ""}`}>
           <DropdownSelect<FanSpeed>
             id="fan-speed"
@@ -187,7 +303,7 @@ const AirPumpControl: React.FC = () => {
             onChange={setFanSpeed}
             disabled={mode === MODES.OFF}
           />
-          
+
           <DropdownSelect<VerticalMode>
             id="vertical-mode"
             label="Vertical Mode"
@@ -196,7 +312,7 @@ const AirPumpControl: React.FC = () => {
             onChange={setVerticalMode}
             disabled={mode === MODES.OFF}
           />
-          
+
           <DropdownSelect<HorizontalMode>
             id="horizontal-mode"
             label="Horizontal Mode"
@@ -205,7 +321,7 @@ const AirPumpControl: React.FC = () => {
             onChange={setHorizontalMode}
             disabled={mode === MODES.OFF}
           />
-          
+
           {shouldDisplayTemperature && roomTemperature !== null && (
             <div className="room-temperature">
               <h3>Room Temperature</h3>
@@ -217,16 +333,23 @@ const AirPumpControl: React.FC = () => {
             </div>
           )}
         </div>
-        
-        <button 
-          onClick={sendCommand} 
+
+        <button
+          type="button"
+          onClick={sendCommand}
           className={`send-command-button ${isLoading ? "loading" : ""}`}
           disabled={isLoading}
         >
           {isLoading ? "Sending..." : mode === MODES.OFF ? "Turn Off" : "Send Command"}
         </button>
-        
-        <Notification 
+
+        <ChangePasswordDialog
+          isOpen={isPasswordDialogOpen}
+          onClose={() => setIsPasswordDialogOpen(false)}
+          onSubmit={handleChangePassword}
+        />
+
+        <Notification
           message={notification?.message}
           type={notification?.type}
           onClose={() => setNotification(null)}

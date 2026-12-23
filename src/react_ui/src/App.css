@@ -19,20 +19,197 @@ body {
   max-width: 100%;
 }
 
-/* Brand name styling */
-.brand-name.top-left {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  font-size: 1.5em;
+/* Panel header & brand styling */
+.panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.brand-name {
+  font-size: 1.4em;
   font-weight: bold;
   color: #000;
-  z-index: 10;
+}
+
+.header-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.header-action-button {
+  background: #f0f0f5;
+  color: #333;
+  border: 1px solid #d0d0d8;
+  border-radius: 5px;
+  padding: 5px 10px;
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.header-action-button:hover {
+  background: #e2e2ea;
+}
+
+.header-action-button.logout-button:hover {
+  background: #f8d7da;
+  border-color: #f5c6cb;
+  color: #721c24;
+}
+
+/* Auth panel & Change Password dialog */
+.auth-panel {
+  min-width: 290px;
+  max-width: 360px;
+  padding: 20px;
+}
+
+.auth-title,
+.dialog-title {
+  margin: 0 0 12px 0;
+  font-size: 1.25rem;
+  color: #222;
+}
+
+.dialog-hint {
+  margin: 0 0 14px 0;
+  font-size: 0.85rem;
+  color: #555;
+  line-height: 1.4;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: left;
+}
+
+.form-field label {
+  display: block;
+  font-size: 0.85rem;
+  margin-bottom: 4px;
+  color: #333;
+}
+
+.form-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 10px;
+  border: 1px solid #ccc;
+  border-radius: 5px;
+  font-size: 0.95rem;
+}
+
+.password-input-row {
+  display: flex;
+  gap: 6px;
+}
+
+.password-input-row input {
+  flex: 1;
+}
+
+.toggle-password-button {
+  background: #f0f0f5;
+  color: #333;
+  border: 1px solid #ccc;
+  border-radius: 5px;
+  padding: 0 10px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: #444;
+  cursor: pointer;
+}
+
+.checkbox-row input {
+  width: auto;
+}
+
+.form-error {
+  margin: 0;
+  padding: 8px 10px;
+  background-color: #f8d7da;
+  color: #721c24;
+  border: 1px solid #f5c6cb;
+  border-radius: 5px;
+  font-size: 0.85rem;
+}
+
+.auth-submit-button {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.password-dialog {
+  border: none;
+  border-radius: 10px;
+  padding: 20px;
+  width: min(92vw, 380px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+  box-sizing: border-box;
+}
+
+.password-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.password-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.dialog-actions .send-command-button {
+  margin: 0;
+}
+
+.secondary-button {
+  background: #e9ecef;
+  color: #333;
+  border: 1px solid #ced4da;
+  border-radius: 5px;
+  padding: 10px 14px;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.secondary-button:hover {
+  background: #dde2e6;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* Temperature control styling */
 .temperature-control {
-  margin-top: 40px;
+  margin-top: 12px;
   margin-bottom: 20px;
   display: flex;
   flex-direction: column;

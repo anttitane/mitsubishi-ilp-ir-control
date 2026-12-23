@@ -1,3 +1,5 @@
+debug: false
+
 gpio:
   pin: 23
 
@@ -9,15 +11,28 @@ temperature_sensor:
   # Whether to display the temperature in the UI
   display_in_ui: true
 
+ui:
+  enabled: true
+
+auth:
+  # Writable state file storing only the scrypt UI password hash and password_version.
+  # API_TOKEN and SESSION_SECRET are loaded from environment variables (e.g. /etc/mitsubishi-ilp/secrets.env).
+  ui_auth_file: "/var/lib/mitsubishi-ilp/ui_auth.json"
+  session_ttl_seconds: 86400
+  cookie_secure: true
+  rate_limit_max_failures: 5
+  rate_limit_window_seconds: 600
+
+# CORS is disabled by default because the React UI is served from the same origin (/ui).
+# Enable only if you run the React dev server on a separate origin.
 cors:
+  enabled: false
   allow_origins:
-    - "http://127.0.0.1"
-    - "http://localhost"
-    - "http://localhost:3000"
-  # Regex to match any 192.168.1.x address (optionally with a port)
-  # Modify with your own network settings if needed
-  allow_origin_regex: "^http://192\\.168\\.1\\.[0-9]+(:[0-9]+)?$"
+    - "https://localhost:3000"
   allow_methods:
-    - "*"
+    - "GET"
+    - "POST"
   allow_headers:
-    - "*"
+    - "Authorization"
+    - "Content-Type"
+    - "X-Requested-With"

@@ -1,43 +1,55 @@
+import asyncio
+import logging
 import os
-import yaml
-from fastapi import FastAPI, Depends, HTTPException, Query
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import JSONResponse
-from typing import Optional, Dict, Any, List
-from enum import Enum
-from pydantic import BaseModel, Field, validator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Dict, Optional
+
+import yaml
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
 from ir_sender.ir_sender import LogLevel
 from ir_sender.mitsubishi import (
-    Mitsubishi, ClimateMode, FanMode, VanneVerticalMode, VanneHorizontalMode,
-    ISeeMode, AreaMode, PowerfulMode
+    AreaMode,
+    ClimateMode,
+    FanMode,
+    ISeeMode,
+    Mitsubishi,
+    PowerfulMode,
+    VanneHorizontalMode,
+    VanneVerticalMode,
+)
+from security import (
+    AuthContext,
+    SESSION_COOKIE_NAME,
+    SecurityManager,
 )
 from sensors.temperature_sensor import TemperatureSensor
 
-# Load configuration from file
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logger = logging.getLogger("mitsubishi_ilp")
+
+
 def load_config() -> Dict[str, Any]:
     """Load configuration from YAML file."""
     current_dir = os.path.dirname(__file__)
-    config_path = os.path.join(current_dir, "..", "config.yaml")
-    
+    default_path = os.path.join(current_dir, "..", "config.yaml")
+    config_path = os.environ.get("CONFIG_PATH", default_path)
+
     try:
-        with open(config_path, 'r') as f:
-            return yaml.safe_load(f)
-    except Exception as e:
-        raise RuntimeError(f"Error loading configuration: {str(e)}")
+        with open(config_path, "r", encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+    except Exception as exc:
+        raise RuntimeError(f"Error loading configuration from {config_path}: {exc}") from exc
 
-config = load_config()
-
-# Configure temperature sensor
-temp_sensor_config = config.get("temperature_sensor", {})
-temperature_sensor = TemperatureSensor(
-    device_path=temp_sensor_config.get("device_path", "/sys/bus/w1/devices/28-00000a91e6ad"),
-    enabled=temp_sensor_config.get("enabled", True),
-    refresh_interval=temp_sensor_config.get("refresh_interval", 60)
-)
-# Store UI display preference
-temp_display_in_ui = temp_sensor_config.get("display_in_ui", True)
 
 # Define enums for cleaner API interfaces
 class FanSpeedEnum(str, Enum):
@@ -45,6 +57,7 @@ class FanSpeedEnum(str, Enum):
     MED = "med"
     HIGH = "high"
     AUTO = "auto"
+
 
 class VerticalModeEnum(str, Enum):
     AUTO = "auto"
@@ -55,6 +68,7 @@ class VerticalModeEnum(str, Enum):
     BOTTOM = "bottom"
     SWING = "swing"
 
+
 class HorizontalModeEnum(str, Enum):
     NOT_SET = "not_set"
     LEFT = "left"
@@ -64,18 +78,23 @@ class HorizontalModeEnum(str, Enum):
     RIGHT = "right"
     SWING = "swing"
 
-# Define request and response models
+
+# Request and response models
 class AirPumpRequest(BaseModel):
     temperature: int = Field(..., ge=16, le=31, description="Temperature setting (16-31°C)")
     fan_speed: FanSpeedEnum = Field(FanSpeedEnum.AUTO, description="Fan speed setting")
     vertical_mode: VerticalModeEnum = Field(VerticalModeEnum.MIDDLE, description="Vertical vane position")
     horizontal_mode: HorizontalModeEnum = Field(HorizontalModeEnum.MIDDLE, description="Horizontal vane position")
-    
-    @validator('temperature')
-    def validate_temperature(cls, v):
-        if v < 16 or v > 31:
-            raise ValueError('Temperature must be between 16 and 31')
-        return v
+
+
+class LoginRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=1, max_length=128)
+
 
 class AirPumpState(BaseModel):
     power: bool = Field(False, description="Power state (on/off)")
@@ -86,17 +105,19 @@ class AirPumpState(BaseModel):
     horizontal_mode: Optional[HorizontalModeEnum] = Field(None, description="Horizontal vane position")
     last_updated: Optional[str] = Field(None, description="Last updated timestamp")
 
+
 class ApiResponse(BaseModel):
     status: str
     message: Optional[str] = None
     details: Optional[Dict[str, Any]] = None
+
 
 # Map enum values to IR sender constants
 FAN_SPEED_MAP = {
     FanSpeedEnum.LOW: FanMode.Speed1,
     FanSpeedEnum.MED: FanMode.Speed2,
     FanSpeedEnum.HIGH: FanMode.Speed3,
-    FanSpeedEnum.AUTO: FanMode.Auto
+    FanSpeedEnum.AUTO: FanMode.Auto,
 }
 
 VERTICAL_MODE_MAP = {
@@ -106,7 +127,7 @@ VERTICAL_MODE_MAP = {
     VerticalModeEnum.MIDDLE: VanneVerticalMode.Middle,
     VerticalModeEnum.MIDDLE_BOTTOM: VanneVerticalMode.MiddleBottom,
     VerticalModeEnum.BOTTOM: VanneVerticalMode.Bottom,
-    VerticalModeEnum.SWING: VanneVerticalMode.Swing
+    VerticalModeEnum.SWING: VanneVerticalMode.Swing,
 }
 
 HORIZONTAL_MODE_MAP = {
@@ -116,216 +137,302 @@ HORIZONTAL_MODE_MAP = {
     HorizontalModeEnum.MIDDLE: VanneHorizontalMode.Middle,
     HorizontalModeEnum.MIDDLE_RIGHT: VanneHorizontalMode.MiddleRight,
     HorizontalModeEnum.RIGHT: VanneHorizontalMode.Right,
-    HorizontalModeEnum.SWING: VanneHorizontalMode.Swing
+    HorizontalModeEnum.SWING: VanneHorizontalMode.Swing,
 }
 
-# Initialize Air Pump Controller as dependency
+
 class AirPumpController:
-    def __init__(self):
-        self.gpio_pin = config['gpio']['pin']
+    def __init__(self, gpio_pin: int, temperature_sensor: TemperatureSensor):
+        self.gpio_pin = gpio_pin
+        self.temperature_sensor = temperature_sensor
         self.controller = Mitsubishi(self.gpio_pin, LogLevel.ErrorsOnly)
-        # Initialize state tracking
-        self._state = AirPumpState()
-        from datetime import datetime
-        self._state.last_updated = datetime.now().isoformat()
-    
-    def turn_off(self) -> None:
-        self.controller.power_off()
-        # Update state
-        self._state.power = False
-        self._state.mode = "off"
-        from datetime import datetime
-        self._state.last_updated = datetime.now().isoformat()
-    
-    def send_command(self, climate_mode, request: AirPumpRequest) -> None:
-        self.controller.send_command(
-            climate_mode=climate_mode,
-            temperature=request.temperature,
-            fan_mode=FAN_SPEED_MAP[request.fan_speed],
-            vanne_vertical_mode=VERTICAL_MODE_MAP[request.vertical_mode],
-            vanne_horizontal_mode=HORIZONTAL_MODE_MAP[request.horizontal_mode],
-            isee_mode=ISeeMode.ISeeOff,
-            area_mode=AreaMode.Full,
-            powerful=PowerfulMode.PowerfulOff
-        )
-        
-        # Update state after sending command
-        self._state.power = True
-        self._state.mode = "cool" if climate_mode == ClimateMode.Cold else "heat"
-        self._state.temperature = request.temperature
-        self._state.fan_speed = request.fan_speed
-        self._state.vertical_mode = request.vertical_mode
-        self._state.horizontal_mode = request.horizontal_mode
-        from datetime import datetime
-        self._state.last_updated = datetime.now().isoformat()
-    
+        self._state = AirPumpState(last_updated=datetime.now(timezone.utc).isoformat())
+        self._ir_lock = asyncio.Lock()
+
+    async def turn_off(self) -> None:
+        async with self._ir_lock:
+            await asyncio.to_thread(self.controller.power_off)
+            self._state.power = False
+            self._state.mode = "off"
+            self._state.last_updated = datetime.now(timezone.utc).isoformat()
+
+    async def send_command(self, climate_mode, request: AirPumpRequest) -> None:
+        async with self._ir_lock:
+            await asyncio.to_thread(
+                self.controller.send_command,
+                climate_mode=climate_mode,
+                temperature=request.temperature,
+                fan_mode=FAN_SPEED_MAP[request.fan_speed],
+                vanne_vertical_mode=VERTICAL_MODE_MAP[request.vertical_mode],
+                vanne_horizontal_mode=HORIZONTAL_MODE_MAP[request.horizontal_mode],
+                isee_mode=ISeeMode.ISeeOff,
+                area_mode=AreaMode.Full,
+                powerful=PowerfulMode.PowerfulOff,
+            )
+            self._state.power = True
+            self._state.mode = "cool" if climate_mode == ClimateMode.Cold else "heat"
+            self._state.temperature = request.temperature
+            self._state.fan_speed = request.fan_speed
+            self._state.vertical_mode = request.vertical_mode
+            self._state.horizontal_mode = request.horizontal_mode
+            self._state.last_updated = datetime.now(timezone.utc).isoformat()
+
     def get_state(self) -> AirPumpState:
         return self._state
 
-    def get_room_temperature(self) -> float:
-        """Get the current room temperature from the sensor"""
-        return temperature_sensor.read_temperature()
+    def get_room_temperature(self) -> Optional[float]:
+        return self.temperature_sensor.read_temperature()
 
-# Singleton instance of the controller to maintain state across requests
-_controller_instance = None
 
-# Dependency for AirPumpController
-def get_controller():
-    global _controller_instance
-    if _controller_instance is None:
-        _controller_instance = AirPumpController()
-    return _controller_instance
+def create_app(
+    config_override: Optional[Dict[str, Any]] = None,
+    security_override: Optional[SecurityManager] = None,
+    controller_override: Optional[AirPumpController] = None,
+) -> FastAPI:
+    cfg = config_override if config_override is not None else load_config()
+    debug = bool(cfg.get("debug", False))
 
-# Set up lifespan events
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Startup logic
-    print("Starting Mitsubishi ILP IR Control API...")
-    yield
-    # Shutdown logic
-    print("Shutting down Mitsubishi ILP IR Control API...")
+    temp_sensor_cfg = cfg.get("temperature_sensor", {}) or {}
+    temp_sensor = TemperatureSensor(
+        device_path=temp_sensor_cfg.get("device_path", "/sys/bus/w1/devices/28-00000a91e6ad"),
+        enabled=bool(temp_sensor_cfg.get("enabled", True)),
+        refresh_interval=int(temp_sensor_cfg.get("refresh_interval", 60)),
+    )
+    temp_display_in_ui = bool(temp_sensor_cfg.get("display_in_ui", True))
 
-# Create FastAPI app
-app = FastAPI(
-    title="Mitsubishi ILP IR Control API",
-    description="Control your Mitsubishi HVAC system via IR signals",
-    version="1.0.0",
-    lifespan=lifespan
-)
+    security_mgr = security_override if security_override is not None else SecurityManager.from_config(cfg)
+    controller_instance = controller_override
 
-# Configure CORS
-cors_config = config.get("cors", {})
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=cors_config.get("allow_origins", ["*"]),
-    allow_origin_regex=cors_config.get("allow_origin_regex", None),
-    allow_methods=cors_config.get("allow_methods", ["*"]),
-    allow_headers=cors_config.get("allow_headers", ["*"]),
-    allow_credentials=True,
-)
+    def get_controller() -> AirPumpController:
+        nonlocal controller_instance
+        if controller_instance is None:
+            gpio_pin = int(cfg["gpio"]["pin"])
+            controller_instance = AirPumpController(gpio_pin, temp_sensor)
+        return controller_instance
 
-# Get path to the React build folder
-UI_BUILD_DIR = os.path.join(os.path.dirname(__file__), "react_ui", "build")
+    def require_auth(request: Request) -> AuthContext:
+        return security_mgr.require_auth(request)
 
-# Mount the 'build' folder at the UI path
-app.mount("/ui", StaticFiles(directory=UI_BUILD_DIR, html=True), name="static")
+    def require_ui_session(request: Request) -> AuthContext:
+        return security_mgr.require_ui_session(request)
 
-# Root endpoint
-@app.get("/", response_model=ApiResponse, tags=["General"])
-async def read_root():
-    """Root endpoint with API information."""
-    return ApiResponse(
-        status="success",
-        message="Mitsubishi ILP IR Control API",
-        details={"docs_url": "/docs", "ui_url": "/ui"}
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        logger.info("Starting Mitsubishi ILP IR Control API (v2.0.0)...")
+        yield
+        logger.info("Shutting down Mitsubishi ILP IR Control API...")
+
+    application = FastAPI(
+        title="Mitsubishi ILP IR Control API",
+        description="Control your Mitsubishi HVAC system via IR signals",
+        version="2.0.0",
+        lifespan=lifespan,
+        docs_url="/docs" if debug else None,
+        redoc_url="/redoc" if debug else None,
+        openapi_url="/openapi.json" if debug else None,
     )
 
-# Endpoint to turn off the air pump
-@app.post("/air_pump/off/", response_model=ApiResponse, tags=["Air Pump Control"])
-async def turn_off_air_pump(controller: AirPumpController = Depends(get_controller)):
-    """Turn off the air pump."""
-    try:
-        controller.turn_off()
-        return ApiResponse(status="success", message="Air pump turned off")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to turn off air pump: {str(e)}")
-
-# Endpoint for cooling
-@app.post("/air_pump/cool/", response_model=ApiResponse, tags=["Air Pump Control"])
-async def cool_air_pump(
-    request: AirPumpRequest, 
-    controller: AirPumpController = Depends(get_controller)
-):
-    """Send cooling command to the air pump."""
-    try:
-        controller.send_command(ClimateMode.Cold, request)
-        return ApiResponse(
-            status="success", 
-            message="Cooling command sent",
-            details={
-                "mode": "cool",
-                "settings": request.dict()
-            }
+    # Configure CORS only when explicitly enabled (same-origin /ui does not need CORS)
+    cors_cfg = cfg.get("cors", {}) or {}
+    if cors_cfg.get("enabled", False):
+        allow_origins = list(cors_cfg.get("allow_origins", []))
+        allow_origin_regex = cors_cfg.get("allow_origin_regex", None)
+        if "*" in allow_origins:
+            raise RuntimeError("Wildcard CORS origin '*' is not permitted with credentials enabled")
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=allow_origins,
+            allow_origin_regex=allow_origin_regex,
+            allow_methods=cors_cfg.get("allow_methods", ["GET", "POST"]),
+            allow_headers=cors_cfg.get(
+                "allow_headers", ["Authorization", "Content-Type", "X-Requested-With"]
+            ),
+            allow_credentials=True,
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to send cooling command: {str(e)}")
 
-# Endpoint for heating
-@app.post("/air_pump/heat/", response_model=ApiResponse, tags=["Air Pump Control"])
-async def heat_air_pump(
-    request: AirPumpRequest, 
-    controller: AirPumpController = Depends(get_controller)
-):
-    """Send heating command to the air pump."""
-    try:
-        controller.send_command(ClimateMode.Hot, request)
-        return ApiResponse(
-            status="success", 
-            message="Heating command sent",
-            details={
-                "mode": "heat",
-                "settings": request.dict()
-            }
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to send heating command: {str(e)}")
+    @application.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith(("/air_pump/", "/auth/")):
+            response.headers["Cache-Control"] = "no-store"
+        if request.url.scheme == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return response
 
-# Endpoint to get the current state of the air pump
-@app.get("/air_pump/state/", response_model=ApiResponse, tags=["Air Pump Control"])
-async def get_air_pump_state(controller: AirPumpController = Depends(get_controller)):
-    """Get the current state of the air pump."""
-    try:
-        state = controller.get_state()
-        return ApiResponse(
-            status="success", 
-            message="Current air pump state retrieved",
-            details=state.dict()
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get air pump state: {str(e)}")
+    # Mount the React UI if enabled and build folder exists
+    ui_cfg = cfg.get("ui", {}) or {}
+    ui_enabled = bool(ui_cfg.get("enabled", True))
+    ui_build_dir = os.path.join(os.path.dirname(__file__), "react_ui", "build")
+    if ui_enabled and os.path.isdir(ui_build_dir):
+        application.mount("/ui", StaticFiles(directory=ui_build_dir, html=True), name="static")
 
-# Add new endpoint for room temperature
-@app.get("/air_pump/room_temperature/", response_model=ApiResponse, tags=["Air Pump Monitoring"])
-async def get_room_temperature(controller: AirPumpController = Depends(get_controller)):
-    """Get the current room temperature."""
-    try:
-        temp = controller.get_room_temperature()
-        if temp is None:
-            return ApiResponse(
-                status="error",
-                message="Temperature sensor reading failed",
-                details={
-                    "enabled": temperature_sensor.enabled,
-                    "display_in_ui": temp_display_in_ui
-                }
-            )
-        
+    # General endpoints
+    @application.get("/", response_model=ApiResponse, tags=["General"])
+    async def read_root():
         return ApiResponse(
             status="success",
-            message="Room temperature retrieved",
-            details={
-                "temperature": round(temp, 1),
-                "unit": "celsius",
-                "display_in_ui": temp_display_in_ui
-            }
+            message="Mitsubishi ILP IR Control API",
+            details={"ui_url": "/ui"} if ui_enabled else None,
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get room temperature: {str(e)}")
 
-# Health check endpoint
-@app.get("/health", response_model=ApiResponse, tags=["General"])
-async def health_check():
-    """Health check endpoint."""
-    return ApiResponse(status="healthy")
+    @application.get("/health", response_model=ApiResponse, tags=["General"])
+    async def health_check():
+        return ApiResponse(status="healthy")
 
-# Exception handlers
-@app.exception_handler(Exception)
-async def general_exception_handler(request, exc):
-    return JSONResponse(
-        status_code=500,
-        content={"status": "error", "message": str(exc)}
+    # Authentication endpoints (for React UI)
+    @application.get("/auth/status", response_model=ApiResponse, tags=["Authentication"])
+    async def auth_status(request: Request):
+        ctx = security_mgr.get_session_context(request)
+        return ApiResponse(
+            status="success",
+            details={"authenticated": ctx is not None},
+        )
+
+    @application.post("/auth/login", response_model=ApiResponse, tags=["Authentication"])
+    async def auth_login(payload: LoginRequest, request: Request, response: Response):
+        security_mgr._enforce_csrf_header(request)
+        token = security_mgr.authenticate_login(request, payload.password)
+        security_mgr.set_session_cookie(response, token)
+        return ApiResponse(status="success", message="Authenticated")
+
+    @application.post("/auth/logout", response_model=ApiResponse, tags=["Authentication"])
+    async def auth_logout(request: Request, response: Response):
+        security_mgr._enforce_csrf_header(request)
+        security_mgr.revoke_session_token(request.cookies.get(SESSION_COOKIE_NAME))
+        security_mgr.clear_session_cookie(response)
+        return ApiResponse(status="success", message="Logged out")
+
+    @application.post("/auth/change_password", response_model=ApiResponse, tags=["Authentication"])
+    async def auth_change_password(
+        payload: ChangePasswordRequest,
+        request: Request,
+        response: Response,
+        _ctx: AuthContext = Depends(require_ui_session),
+    ):
+        new_token = await security_mgr.change_password(
+            request, payload.current_password, payload.new_password
+        )
+        security_mgr.set_session_cookie(response, new_token)
+        return ApiResponse(
+            status="success",
+            message="Password updated. All other sessions have been signed out.",
+        )
+
+    # Protected Air Pump Control endpoints (Bearer token OR UI session cookie)
+    @application.post("/air_pump/off/", response_model=ApiResponse, tags=["Air Pump Control"])
+    async def turn_off_air_pump(
+        _auth: AuthContext = Depends(require_auth),
+        controller: AirPumpController = Depends(get_controller),
+    ):
+        try:
+            await controller.turn_off()
+            return ApiResponse(status="success", message="Air pump turned off")
+        except Exception:
+            logger.exception("Failed to turn off air pump")
+            raise HTTPException(status_code=500, detail="Failed to turn off air pump")
+
+    @application.post("/air_pump/cool/", response_model=ApiResponse, tags=["Air Pump Control"])
+    async def cool_air_pump(
+        request_body: AirPumpRequest,
+        _auth: AuthContext = Depends(require_auth),
+        controller: AirPumpController = Depends(get_controller),
+    ):
+        try:
+            await controller.send_command(ClimateMode.Cold, request_body)
+            return ApiResponse(
+                status="success",
+                message="Cooling command sent",
+                details={"mode": "cool", "settings": request_body.model_dump()},
+            )
+        except Exception:
+            logger.exception("Failed to send cooling command")
+            raise HTTPException(status_code=500, detail="Failed to send cooling command")
+
+    @application.post("/air_pump/heat/", response_model=ApiResponse, tags=["Air Pump Control"])
+    async def heat_air_pump(
+        request_body: AirPumpRequest,
+        _auth: AuthContext = Depends(require_auth),
+        controller: AirPumpController = Depends(get_controller),
+    ):
+        try:
+            await controller.send_command(ClimateMode.Hot, request_body)
+            return ApiResponse(
+                status="success",
+                message="Heating command sent",
+                details={"mode": "heat", "settings": request_body.model_dump()},
+            )
+        except Exception:
+            logger.exception("Failed to send heating command")
+            raise HTTPException(status_code=500, detail="Failed to send heating command")
+
+    @application.get("/air_pump/state/", response_model=ApiResponse, tags=["Air Pump Control"])
+    async def get_air_pump_state(
+        _auth: AuthContext = Depends(require_auth),
+        controller: AirPumpController = Depends(get_controller),
+    ):
+        try:
+            state = controller.get_state()
+            return ApiResponse(
+                status="success",
+                message="Current air pump state retrieved",
+                details=state.model_dump(),
+            )
+        except Exception:
+            logger.exception("Failed to get air pump state")
+            raise HTTPException(status_code=500, detail="Failed to get air pump state")
+
+    @application.get(
+        "/air_pump/room_temperature/", response_model=ApiResponse, tags=["Air Pump Monitoring"]
     )
+    async def get_room_temperature(
+        _auth: AuthContext = Depends(require_auth),
+        controller: AirPumpController = Depends(get_controller),
+    ):
+        try:
+            temp = controller.get_room_temperature()
+            if temp is None:
+                return ApiResponse(
+                    status="error",
+                    message="Temperature sensor reading failed",
+                    details={
+                        "enabled": temp_sensor.enabled,
+                        "display_in_ui": temp_display_in_ui,
+                    },
+                )
+            return ApiResponse(
+                status="success",
+                message="Room temperature retrieved",
+                details={
+                    "temperature": round(temp, 1),
+                    "unit": "celsius",
+                    "display_in_ui": temp_display_in_ui,
+                },
+            )
+        except Exception:
+            logger.exception("Failed to get room temperature")
+            raise HTTPException(status_code=500, detail="Failed to get room temperature")
+
+    @application.exception_handler(Exception)
+    async def general_exception_handler(request: Request, exc: Exception):
+        logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"status": "error", "message": "Internal server error"},
+        )
+
+    return application
+
+
+if os.environ.get("MITSUBISHI_ILP_SKIP_AUTO_APP") != "1":
+    app = create_app()
+else:
+    app = None
+
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+
+    uvicorn.run("main:app", host="127.0.0.1", port=8443)

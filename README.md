@@ -1,287 +1,286 @@
 # Mitsubishi ILP IR Control
 
-A FastAPI-based application for controlling Mitsubishi HVAC systems using IR signals via Raspberry Pi GPIO.
+A FastAPI-based server and React web interface for controlling Mitsubishi air-to-air heat pumps (ILP / HVAC) via infrared (IR) signals from a Raspberry Pi GPIO pin, with optional DS1820 1-wire room temperature sensing.
 
-## 🚀 Features
-- Control Mitsubishi HVAC using **FastAPI**
-- Sends **IR signals** via Raspberry Pi GPIO
-- Supports **cooling, heating, fan speed, temperature, and vane position settings**
-- Works with **Raspberry Pi Zero W**
-- **Optional web UI** for controlling the endpoints from a modern browser
+Designed for secure local-network deployment on low-power boards such as the **Raspberry Pi Zero W**: native HTTPS (TLS 1.2+), separate Home Assistant Bearer token and browser session authentication, and non-root execution via localhost-only `pigpiod`.
 
-### Project background
-- Code in IrSender folder has been copied (and slightly modified) from [Ericmas001](https://github.com/Ericmas001/HVAC-IR-Control)
+<img src="./img/ui.jpg" alt="Mitsubishi ILP Web UI" width="300">
 
-## 📜 Requirements
-### Hardware
-- **Raspberry Pi Zero W** (or other Raspberry Pi models)
-- IR LED connected to GPIO
-  - Examples for building a Raspberry Pi IR sender can be found [here](https://www.raspberry-pi-geek.com/Archive/2015/10/Raspberry-Pi-IR-remote)
+---
+
+## Documentation Index
+
+This README is structured following the [Diátaxis](https://diataxis.fr/) framework so you can jump straight to what you need:
+
+- **[Tutorial: Getting Started](#tutorial-getting-started)** — Step-by-step installation from a fresh Raspberry Pi OS to a running HTTPS controller.
+- **[How-To Guides](#how-to-guides)** — Day-to-day tasks (rotating tokens, resetting passwords, configuring firewall, optional Wi-Fi & CORS tweaks).
+- **[Reference](#reference)** — Configuration file schema, environment secrets, HTTP API endpoints, and available HVAC values.
+- **[Explanation](#explanation)** — Security architecture, why `pigpiod -l` is used instead of running as `root`, and how authentication & sessions work.
+
+---
+
+## Tutorial: Getting Started
+
+Follow this tutorial to install and run the controller securely on a Raspberry Pi.
+
+### Prerequisites
+
+**Hardware:**
+- Raspberry Pi (tested on **Raspberry Pi Zero W**; works on other Raspberry Pi models)
+- IR LED transmitter circuit connected to a GPIO pin (for example, see [this Raspberry Pi IR remote guide](https://www.raspberry-pi-geek.com/Archive/2015/10/Raspberry-Pi-IR-remote))
 - Mitsubishi HVAC unit
-- DS1820 1-wire temperature sensor (optional)
+- DS1820 1-wire temperature sensor *(optional)*
 
-### Software
-- **Raspberry Pi OS (Bookworm or Bullseye)**
-- **Python 3.9+**
-- **FastAPI, Uvicorn, and dependencies**
+**Software:**
+- Raspberry Pi OS (Bookworm or Bullseye)
+- Python 3.9+
 
-## 🛠️ Installation
-### 1️⃣ Install Raspberry Pi OS
-Download and install **Raspberry Pi OS Bookworm** from the official site:
-[Download here](https://www.raspberrypi.com/software/)
+> **Tip for isolated/offline networks:** Complete Steps 1–6 while your Raspberry Pi has internet access so `apt` and `pip` can download packages. You can generate the TLS certificate for the Pi's future static IP ahead of time, then move the Pi to an isolated network afterward.
 
-### 2️⃣ Update Raspberry Pi
+### 1. Install system packages
+
 ```sh
 sudo apt update && sudo apt upgrade -y
+sudo apt install -y git python3 python3-venv python3-pip pigpio openssl ufw
 ```
 
-### 3️⃣ Install Required Packages
+### 2. Enable 1-wire at boot (optional, for DS1820 sensor)
+
+Loading the 1-wire overlay at boot removes any need for root `modprobe` calls at runtime:
+
 ```sh
-sudo apt install -y git python3 python3-pip pigpio python3-pigpio
+BOOT_CFG=$([ -f /boot/firmware/config.txt ] && echo /boot/firmware/config.txt || echo /boot/config.txt)
+grep -q "^dtoverlay=w1-gpio" "$BOOT_CFG" || echo "dtoverlay=w1-gpio" | sudo tee -a "$BOOT_CFG"
 ```
 
-#### 🔧 Important Note on pigpio Usage
-When using `libpigpio.so` via `ctypes.CDLL('/usr/lib/libpigpio.so')`, ensure that the `pigpiod` service is **not running**, as they cannot be used simultaneously. This prevents conflicts when accessing the GPIO hardware.
+*(Reboot after setup if you just enabled 1-wire for the first time.)*
 
-### 4️⃣ Disable Wi-Fi Power Saving (Optional, but Recommended)
-- Create a NetworkManager configuration file:
-  ```sh
-  sudo nano /etc/NetworkManager/conf.d/wifi-powersave-off.conf
-  ```
-- Add the following content:
-  ```ini
-  [connection]
-  wifi.powersave = 2
-  ```
-- Save and exit (`CTRL + X`, then `Y`, and `Enter`).
-- Restart NetworkManager:
-  ```sh
-  sudo systemctl restart NetworkManager
-  ```
-- Verify that Wi-Fi power saving is disabled:
-  ```sh
-  iw dev wlan0 get power_save
-  ```
-  Expected output:
-  ```
-  Power save: off
-  ```
+### 3. Clone the repository and install Python dependencies
 
-### 5️⃣ Clone the Repository
 ```sh
 git clone https://github.com/anttitane/mitsubishi-ilp-ir-control.git
-cd mitsubishi-ilp-ir-control
-cd src
-```
-
-### 6️⃣ Create & Activate Virtual Environment
-```sh
+cd mitsubishi-ilp-ir-control/src
 python3 -m venv venv
-source venv/bin/activate
+./venv/bin/pip install --upgrade pip
+./venv/bin/pip install -r requirements.txt
+cd ..
 ```
 
-### 7️⃣ Install Python Dependencies
+### 4. Configure your GPIO pin and sensor
+
+Edit `config.yaml` and set your IR transmitter GPIO pin (and 1-wire device path if using a DS1820 sensor):
+
 ```sh
-pip install --upgrade pip
-pip install -r requirements.txt
+nano config.yaml
 ```
 
-### 8️⃣ Configure GPIO Pin
+### 5. Create a dedicated non-root user and enable localhost-only `pigpiod`
+
 ```sh
-nano ../config.yaml
-```
-- Modify pin number to match your setup, save and exit (`CTRL + X`, then `Y`, and `Enter`).
-
-### 9️⃣ Run FastAPI App
-```sh
-sudo uvicorn main:app --host 0.0.0.0 --port 8000
-```
-To deactivate the virtual environment:
-```sh
-deactivate
-```
-
-## 🔄 Run App on Boot (Systemd Service)
-To automatically start the application on boot, create a **systemd service**:
-
-1️⃣ Create a new systemd service file:
-```sh
-sudo nano /etc/systemd/system/mitsubishi-ilp.service
-```
-
-2️⃣ Add the following content:
-```ini
-[Unit]
-Description=Mitsubishi ILP IR Control API
-After=network.target
-
-[Service]
-ExecStart=/usr/bin/sudo /home/pi/mitsubishi-ilp-ir-control/src/venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
-WorkingDirectory=/home/pi/mitsubishi-ilp-ir-control/src
-Environment="PATH=/home/pi/mitsubishi-ilp-ir-control/src/venv/bin"
-Restart=always
-User=root
-Group=root
-
-[Install]
-WantedBy=multi-user.target
-```
-
-3️⃣ Reload systemd and enable the service:
-```sh
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin ilp
+sudo mkdir -p /etc/systemd/system/pigpiod.service.d
+sudo cp deploy/pigpiod-override.conf /etc/systemd/system/pigpiod.service.d/override.conf
 sudo systemctl daemon-reload
-sudo systemctl enable mitsubishi-ilp.service
-sudo systemctl start mitsubishi-ilp.service
+sudo systemctl enable --now pigpiod
 ```
 
-4️⃣ Check the service status:
+Confirm `pigpiod` is bound strictly to loopback (`127.0.0.1:8888`):
+
 ```sh
+ss -tlnp | grep 8888
+```
+
+### 6. Generate TLS certificates and authentication credentials
+
+Generate a private local Root CA and server certificate using your Pi's static IP address and hostname:
+
+```sh
+sudo ./scripts/generate_certs.sh <RASPBERRY_PI_IP> <PI_HOSTNAME> /etc/mitsubishi-ilp/tls
+```
+
+Provision the API Bearer token, session signing key, and initial Web UI admin password:
+
+```sh
+sudo ./scripts/setup_auth.py
+```
+
+Save the two values you will need for clients:
+- **`API_TOKEN`** printed by `setup_auth.py` (for Home Assistant or API clients).
+- **`/etc/mitsubishi-ilp/tls/ca.crt`** (public CA certificate to verify HTTPS in Home Assistant or your browser; never share `ca.key`).
+
+### 7. Install and start the systemd service
+
+*(If you cloned the repository somewhere other than `/home/pi/mitsubishi-ilp-ir-control`, update the paths in `deploy/mitsubishi-ilp.service` first. Ensure the `ilp` user can traverse your clone directory, e.g., `chmod o+rx ~` if your home directory is `0700`.)*
+
+```sh
+sudo cp deploy/mitsubishi-ilp.service /etc/systemd/system/mitsubishi-ilp.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now mitsubishi-ilp.service
 sudo systemctl status mitsubishi-ilp.service
 ```
 
-If you need to stop or restart the service:
+### 8. Verify it works
+
+- Open `https://<RASPBERRY_PI_IP>:8443/ui/` in a browser and sign in with the password you set in Step 6.
+- Or test via `curl` from another machine:
+
 ```sh
-sudo systemctl stop mitsubishi-ilp.service
+curl --cacert ca.crt \
+  -H "Authorization: Bearer <API_TOKEN>" \
+  https://<RASPBERRY_PI_IP>:8443/air_pump/state/
+```
+
+---
+
+## How-To Guides
+
+### Change or reset the Web UI password
+
+- **From the Web UI:** Sign in at `https://<RASPBERRY_PI_IP>:8443/ui/`, click **Password** in the header, and enter your current and new password (minimum 12 characters). All other active browser sessions are immediately signed out; Home Assistant continues working uninterrupted.
+- **From the Raspberry Pi CLI (recovery):**
+  ```sh
+  sudo ./scripts/setup_auth.py --reset-password
+  ```
+
+### Rotate the Home Assistant API token
+
+```sh
+sudo ./scripts/setup_auth.py --rotate-api-token
 sudo systemctl restart mitsubishi-ilp.service
 ```
 
-## 🔧 API Endpoints
-### **Heating**
-**POST /heating/**
-#### Request Body (JSON):
+Then update the token in Home Assistant via **Settings → Devices & Services → Mitsubishi ILP IR Control → Reconfigure**.
+
+### Restrict network access with `ufw`
+
+Allow HTTPS (`8443/tcp`) and SSH (`22/tcp`) only from trusted hosts or your local management subnet:
+
+```sh
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow from <TRUSTED_SUBNET_CIDR> to any port 22 proto tcp
+sudo ufw allow from <TRUSTED_SUBNET_CIDR> to any port 8443 proto tcp
+sudo ufw enable
+```
+
+### Disable Wi-Fi power saving (recommended on Pi Zero W)
+
+Prevents the Pi from dropping off Wi-Fi during idle periods:
+
+```sh
+sudo tee /etc/NetworkManager/conf.d/wifi-powersave-off.conf >/dev/null <<'EOF'
+[connection]
+wifi.powersave = 2
+EOF
+sudo systemctl restart NetworkManager
+iw dev wlan0 get power_save   # Expected: Power save: off
+```
+
+### Rebuilding the React Web UI (development)
+
+Pre-built static assets are committed in `src/react_ui/build/` so Raspberry Pi Zero W boards do not need Node.js or Webpack installed. If you modify the frontend on a development machine:
+
+```sh
+cd src/react_ui
+npm install --legacy-peer-deps
+npm run build
+```
+
+### Running the automated test suite
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+---
+
+## Reference
+
+### Configuration (`config.yaml`)
+
+| Key | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `debug` | `bool` | `false` | Enables Swagger `/docs`, `/redoc`, and `/openapi.json` when `true`. Keep `false` in production. |
+| `gpio.pin` | `int` | `23` | BCM GPIO pin connected to the IR transmitter. |
+| `temperature_sensor.enabled` | `bool` | `true` | Enable/disable DS1820 1-wire sensor polling. |
+| `temperature_sensor.device_path` | `string` | `/sys/bus/w1/devices/...` | Path to your 1-wire device directory containing `w1_slave`. |
+| `temperature_sensor.refresh_interval` | `int` | `60` | Cache duration in seconds (`0` reads on every request). |
+| `temperature_sensor.display_in_ui` | `bool` | `true` | Show room temperature in the React Web UI. |
+| `ui.enabled` | `bool` | `true` | Mount the React Web UI at `/ui`. Set `false` for API-only deployments. |
+| `auth.ui_auth_file` | `string` | `/var/lib/mitsubishi-ilp/ui_auth.json` | Path to writable JSON file storing the UI password hash and version. |
+| `auth.session_ttl_seconds` | `int` | `86400` | Browser session cookie lifetime in seconds (24 hours). |
+| `auth.cookie_secure` | `bool` | `true` | Marks the session cookie `Secure` (HTTPS only). |
+| `auth.rate_limit_max_failures` | `int` | `5` | Failed auth attempts per IP before returning `429 Too Many Requests`. |
+| `auth.rate_limit_window_seconds` | `int` | `600` | Sliding window in seconds for rate-limit tracking. |
+| `cors.enabled` | `bool` | `false` | Disabled by default because `/ui` is same-origin. Wildcard `*` is forbidden when enabled. |
+
+### Secrets & Environment Files
+
+| File | Permissions | Owner | Purpose |
+| :--- | :--- | :--- | :--- |
+| `/etc/mitsubishi-ilp/secrets.env` | `0640` | `root:ilp` | Read-only to the service; holds `API_TOKEN` and `SESSION_SECRET`. |
+| `/var/lib/mitsubishi-ilp/ui_auth.json` | `0600` | `ilp:ilp` | Writable by the service; holds `password_hash` (`scrypt`) and `password_version`. |
+| `/etc/mitsubishi-ilp/tls/ca.key` | `0600` | `root:root` | Private Root CA key (never readable by the web service). |
+| `/etc/mitsubishi-ilp/tls/server.key` | `0640` | `root:ilp` | Server TLS private key used by Uvicorn. |
+
+### HTTP API Endpoints
+
+All `/air_pump/*` endpoints require either `Authorization: Bearer <API_TOKEN>` **or** a valid `ilp_session` cookie (plus `X-Requested-With: fetch` on `POST` requests).
+
+| Method | Path | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | Public | Liveness check (`{"status": "healthy"}`). |
+| `GET` | `/auth/status` | Public | Returns `{"authenticated": true\|false}` for the current browser session. |
+| `POST` | `/auth/login` | CSRF header | Body: `{"password": "..."}`. Sets `ilp_session` cookie on success. |
+| `POST` | `/auth/logout` | CSRF header | Revokes and clears the active browser session cookie. |
+| `POST` | `/auth/change_password` | UI cookie + CSRF | Body: `{"current_password": "...", "new_password": "..."}`. Rejects Bearer-only tokens (`403`). |
+| `POST` | `/air_pump/heat/` | Bearer or UI cookie | Send heating IR command (`AirPumpRequest` JSON body). |
+| `POST` | `/air_pump/cool/` | Bearer or UI cookie | Send cooling IR command (`AirPumpRequest` JSON body). |
+| `POST` | `/air_pump/off/` | Bearer or UI cookie | Power off the HVAC unit. |
+| `GET` | `/air_pump/state/` | Bearer or UI cookie | Return last commanded HVAC state. |
+| `GET` | `/air_pump/room_temperature/` | Bearer or UI cookie | Read DS1820 room temperature in Celsius. |
+
+### Request Body (`AirPumpRequest`) & Allowed Values
+
 ```json
 {
   "temperature": 22,
   "fan_speed": "high",
-  "vertical_mode": "MiddleTop",
-  "horizontal_mode": "MiddleRight"
-}
-```
-#### Response:
-```json
-{
-  "status": "Heating command sent"
+  "vertical_mode": "middle_top",
+  "horizontal_mode": "middle_right"
 }
 ```
 
-### **Cooling**
-**POST /cooling/**
-#### Request Body (JSON):
-```json
-{
-  "temperature": 20,
-  "fan_speed": "auto",
-  "vertical_mode": "Top",
-  "horizontal_mode": "Left"
-}
-```
-#### Response:
-```json
-{
-  "status": "Cooling command sent"
-}
-```
+- **`temperature`**: integer `16`–`31` (°C)
+- **`fan_speed`**: `auto`, `low`, `med`, `high`
+- **`vertical_mode`**: `auto`, `top`, `middle_top`, `middle`, `middle_bottom`, `bottom`, `swing`
+- **`horizontal_mode`**: `not_set`, `left`, `middle_left`, `middle`, `middle_right`, `right`, `swing`
 
-### **Turn Off Air Pump**
-**POST /turn_off/**
-#### Request Body (JSON):
-```json
-{ }
-```
-#### Response:
-```json
-{
-  "status": "Powered off"
-}
+---
+
+## Explanation
+
+### Security Architecture
+
+```text
+Home Assistant  ──HTTPS :8443 (CA-verified, Bearer token)──▶  Uvicorn + FastAPI (user: ilp)
+Browser (/ui)   ──HTTPS :8443 (HttpOnly/SameSite cookie)───▶    ├── 127.0.0.1:8888 ──▶ pigpiod -l (GPIO IR)
+                                                                ├── Read-only  ──▶ /sys/bus/w1/... (DS1820)
+                                                                ├── Read-only  ──▶ /etc/mitsubishi-ilp/secrets.env
+                                                                └── Read-write ──▶ /var/lib/mitsubishi-ilp/ui_auth.json
 ```
 
-### **Room Temperature**
-**GET /air_pump/room_temperature/**
+- **Why no default password?** Shipping a hardcoded default password creates a common vulnerability if left unchanged. Instead, the server fails closed on startup until `scripts/setup_auth.py` creates `secrets.env` and `ui_auth.json`.
+- **Why two separate credentials (`API_TOKEN` vs. UI password)?** Home Assistant authenticates machine-to-machine with a long-lived Bearer token, while browsers use an `HttpOnly; Secure; SameSite=Strict` HMAC-signed cookie (`password_version.session_id.expires.signature`). Changing the UI password increments `password_version`, immediately invalidating all other browser sessions without breaking Home Assistant automations.
+- **Why `hashlib.scrypt`?** It is memory-hard and ships in Python's standard library OpenSSL bindings — avoiding slow or fragile C-extension wheel builds on ARMv6 (Raspberry Pi Zero W).
+- **Why `pigpiod -l` instead of direct `libpigpio.so`?** Loading `libpigpio.so` directly via `ctypes` requires `/dev/mem` (`root`) access inside the web server process. Delegating waveform transmission to `pigpiod -l` (bound strictly to `127.0.0.1:8888`) lets FastAPI/Uvicorn run as an unprivileged `ilp` user with `ProtectSystem=strict` and `NoNewPrivileges=yes`.
+- **Credits:** The Mitsubishi IR waveform encoding in `src/ir_sender/` is adapted from [Ericmas001/HVAC-IR-Control](https://github.com/Ericmas001/HVAC-IR-Control).
 
-Retrieves the current room temperature from the connected DS1820 1-wire temperature sensor.
+## Home Assistant Integration
 
-#### Response:
-```json
-{
-  "status": "success",
-  "message": "Room temperature retrieved",
-  "details": {
-    "temperature": 23.5,
-    "unit": "celsius"
-  }
-}
-```
+Pair this server with the companion custom integration:
+**[mitsubishi-ilp-ir-control-ha-integration](https://github.com/anttitane/mitsubishi-ilp-ir-control-ha-integration)**
 
-### **Available Options**
-#### Fan Speed Options:
-- `auto`
-- `low`
-- `med`
-- `high`
+## License
 
-#### Vertical Mode Options:
-- `Auto`
-- `Top`
-- `MiddleTop`
-- `Middle`
-- `MiddleBottom`
-- `Bottom`
-- `Swing`
-
-#### Horizontal Mode Options:
-- `NotSet`
-- `Left`
-- `MiddleLeft`
-- `Middle`
-- `MiddleRight`
-- `Right`
-- `Swing`
-
-### **Test in Browser (Swagger UI)**
-Go to **http://localhost:8000/docs**
-
-## 🌐 CORS Configuration for Local/LAN Access
-If you want to access these endpoints from different origins (e.g., React on `localhost:3000` or a LAN IP like `192.168.1.*`), you must configure CORS in **`config.yaml`**. For example:
-
-```yaml
-cors:
-  allow_origins:
-    - "http://127.0.0.1"
-    - "http://localhost:3000"
-  allow_origin_regex: "^http://192\\.168\\.1\\.[0-9]+(:[0-9]+)?$"
-  allow_methods:
-    - "*"
-  allow_headers:
-    - "*"
-```
-
-Localhost and 192.168.1.x is allowed by default. Adjust the IP range to match your local network.
-
-## 🌡️ Temperature Sensor Configuration
-The application supports reading room temperature from a DS1820 1-wire temperature sensor connected to the Raspberry Pi.
-
-### Hardware Setup
-1. Connect a DS1820 temperature sensor to your Raspberry Pi's GPIO pins
-2. Enable 1-wire interface in Raspberry Pi configuration with `sudo raspi-config` and reboot
-
-### Configuration Options
-In `config.yaml`, under the `temperature_sensor` section:
-
-```yaml
-temperature_sensor:
-  enabled: true              # Set to false to disable the temperature sensor
-  device_path: "/sys/bus/w1/devices/28-00000a91e6ad"  # Path to your 1-wire sensor
-  refresh_interval: 60       # How often to refresh readings (seconds, 0 = every request)
-  display_in_ui: true        # Whether to show temperature in the web UI
-```
-
-## 🌐 Web UI
-This project includes an optional **React**-based web interface for convenient control of the endpoints. 
-
-To use it: **Open** `http://<raspberry-pi-ip>:8000/ui` in your browser.
-
-<img src="./img/ui.jpg" alt="Web UI Interface" width="300">
-
-## 🏠 Home Assistant Integration
-Custom Home Assistant integration is available for easy integration to Home Assistant:
-**https://github.com/anttitane/mitsubishi-ilp-ir-control-ha-integration**
+MIT — see [LICENSE](LICENSE).
