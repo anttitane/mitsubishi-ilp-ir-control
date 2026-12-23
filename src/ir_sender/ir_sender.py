@@ -222,7 +222,7 @@ class IrSender:
     ):
         self.log_level = log_level
         self.gpio_pin = gpio_pin
-        self.pigpio_host = pigpio_host or os.environ.get("PIGPIO_HOST", "127.0.0.1")
+        self.pigpio_host = pigpio_host or os.environ.get("PIGPIO_HOST", "localhost")
         self.pigpio_port = int(pigpio_port or os.environ.get("PIGPIO_PORT", "8888"))
 
         self.__log(LogLevel.Minimal, "Starting IR (via pigpiod)")

@@ -10,7 +10,7 @@ Group=ilp
 WorkingDirectory=/home/pi/mitsubishi-ilp-ir-control/src
 EnvironmentFile=/etc/mitsubishi-ilp/secrets.env
 Environment="PATH=/home/pi/mitsubishi-ilp-ir-control/src/venv/bin:/usr/bin:/bin"
-Environment="PIGPIO_HOST=127.0.0.1"
+Environment="PIGPIO_HOST=localhost"
 Environment="PIGPIO_PORT=8888"
 ExecStart=/home/pi/mitsubishi-ilp-ir-control/src/venv/bin/uvicorn main:app \
   --host 0.0.0.0 \
