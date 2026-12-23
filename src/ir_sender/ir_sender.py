@@ -244,21 +244,28 @@ class IrSender:
             print(message)
 
     def send_code(self, ircode, nb=1):
-        """Process and transmit the binary IR code via pigpiod."""
+        """Process and transmit the binary IR code via pigpiod using chunked wave_chain."""
+        if nb < 1:
+            return
+
         self.__log(
             LogLevel.Normal,
             f"Processing IR code: {' '.join([ircode[i:i+8] for i in range(0, len(ircode), 8)])}",
         )
 
-        # Reset pulse buffer before building the waveform
+        # Build a single packet's pulses; repeat `nb` times in DMA hardware via wave_chain
+        # so we stay well within pigpiod's per-call socket limit and 12,000-pulse pool.
         self.protocol.wave_generator.pulses = []
         self.protocol.wave_generator.pulse_count = 0
 
-        for _ in range(nb):
-            code = self.protocol.process_code(ircode)
-            if code != 0:
-                self.__log(LogLevel.ErrorsOnly, "Error in processing IR code!")
-                raise RuntimeError("Error in processing IR code")
+        code = self.protocol.process_code(ircode)
+        if code != 0:
+            self.__log(LogLevel.ErrorsOnly, "Error in processing IR code!")
+            raise RuntimeError("Error in processing IR code")
+
+        pulses = self.protocol.wave_generator.pulses
+        if not pulses:
+            return
 
         pi = pigpio.pi(self.pigpio_host, self.pigpio_port)
         if not pi.connected:
@@ -267,25 +274,43 @@ class IrSender:
                 "Ensure pigpiod service is running."
             )
 
-        wave_id = None
+        # Keep each wave_add_generic() socket payload well below pigpiod's ~65KB buffer
+        chunk_size = 1500
+        wave_ids = []
         try:
             pi.set_mode(self.gpio_pin, pigpio.OUTPUT)
             pi.wave_clear()
-            pi.wave_add_generic(self.protocol.wave_generator.pulses)
-            wave_id = pi.wave_create()
-            if wave_id < 0:
-                raise RuntimeError(f"Error creating pigpio wave: {wave_id}")
 
-            self.__log(LogLevel.Normal, "Sending wave...")
-            pi.wave_send_once(wave_id)
+            for i in range(0, len(pulses), chunk_size):
+                pi.wave_add_new()
+                pi.wave_add_generic(pulses[i : i + chunk_size])
+                wid = pi.wave_create()
+                if wid < 0:
+                    raise RuntimeError(f"Error creating pigpio wave chunk: {wid}")
+                wave_ids.append(wid)
+
+            if nb == 1:
+                chain = list(wave_ids)
+            else:
+                chain = [255, 0, *wave_ids, 255, 1, nb & 0xFF, (nb >> 8) & 0xFF]
+
+            self.__log(LogLevel.Normal, f"Sending wave chain ({len(wave_ids)} chunks x {nb})...")
+            result = pi.wave_chain(chain)
+            if result != 0:
+                raise RuntimeError(f"Error sending pigpio wave chain: {result}")
+
             while pi.wave_tx_busy():
                 time.sleep(0.05)
         finally:
-            if wave_id is not None and wave_id >= 0:
+            for wid in reversed(wave_ids):
                 try:
-                    pi.wave_delete(wave_id)
+                    pi.wave_delete(wid)
                 except Exception:
                     pass
+            try:
+                pi.wave_clear()
+            except Exception:
+                pass
             pi.stop()
 
     def send_data(self, data, maxMask, mustInvert, nb=1):

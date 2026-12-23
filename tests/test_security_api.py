@@ -247,6 +247,33 @@ class TestSecurityAndApi(unittest.TestCase):
         self.assertTrue(verify_password("MySuperSecretPass123!", h))
         self.assertFalse(verify_password("wrong", h))
 
+    def test_ir_sender_chunks_pulses_and_chains_repeats(self):
+        from ir_sender.mitsubishi import Mitsubishi, ClimateMode
+        import pigpio
+
+        fake_pi = MagicMock()
+        fake_pi.connected = True
+        fake_pi.wave_create.side_effect = [0, 1, 2, 3, 4]
+        fake_pi.wave_chain.return_value = 0
+        fake_pi.wave_tx_busy.return_value = False
+        pigpio.pi.return_value = fake_pi
+        pigpio.pulse.side_effect = lambda on, off, delay: (on, off, delay)
+
+        m = Mitsubishi(23)
+        m.send_command(climate_mode=ClimateMode.Hot, temperature=22)
+
+        # Mitsubishi 18-byte packet is ~5,300 pulses -> split into 4 chunks <= 1500
+        self.assertGreaterEqual(fake_pi.wave_add_generic.call_count, 3)
+        for call in fake_pi.wave_add_generic.call_args_list:
+            chunk = call.args[0]
+            self.assertLessEqual(len(chunk), 1500)
+
+        # Repeated twice via DMA wave_chain loop markers [255, 0, ..., 255, 1, 2, 0]
+        chain = fake_pi.wave_chain.call_args.args[0]
+        self.assertEqual(chain[:2], [255, 0])
+        self.assertEqual(chain[-4:], [255, 1, 2, 0])
+        fake_pi.stop.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
