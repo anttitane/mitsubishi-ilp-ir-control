@@ -15,6 +15,8 @@ TARGET_IP="$1"
 HOSTNAME_VAL="${2:-$(hostname -s)}"
 OUT_DIR="${3:-/etc/mitsubishi-ilp/tls}"
 SERVICE_GROUP="${SERVICE_GROUP:-ilp}"
+CA_DAYS="${CA_DAYS:-18250}"
+CERT_DAYS="${CERT_DAYS:-825}"
 
 if ! command -v openssl >/dev/null 2>&1; then
   echo "Error: openssl is required." >&2
@@ -33,9 +35,9 @@ EXT_FILE="$(mktemp)"
 trap 'rm -f "${EXT_FILE}" "${SERVER_CSR}"' EXIT
 
 if [[ ! -f "${CA_KEY}" || ! -f "${CA_CRT}" ]]; then
-  echo "Generating local Root CA (ECDSA P-256, valid 10 years)..."
+  echo "Generating local Root CA (ECDSA P-256, valid ${CA_DAYS} days)..."
   openssl ecparam -name prime256v1 -genkey -noout -out "${CA_KEY}"
-  openssl req -x509 -new -nodes -key "${CA_KEY}" -sha256 -days 3650 \
+  openssl req -x509 -new -nodes -key "${CA_KEY}" -sha256 -days "${CA_DAYS}" \
     -subj "/CN=Mitsubishi ILP Local CA" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" \
@@ -44,7 +46,7 @@ else
   echo "Reusing existing local Root CA at ${CA_CRT}."
 fi
 
-echo "Generating server key & certificate for IP:${TARGET_IP}, DNS:${HOSTNAME_VAL}..."
+echo "Generating server key & certificate for IP:${TARGET_IP}, DNS:${HOSTNAME_VAL} (valid ${CERT_DAYS} days)..."
 openssl ecparam -name prime256v1 -genkey -noout -out "${SERVER_KEY}"
 openssl req -new -key "${SERVER_KEY}" -subj "/CN=${HOSTNAME_VAL}" -out "${SERVER_CSR}"
 
@@ -57,7 +59,7 @@ EOF
 
 openssl x509 -req -in "${SERVER_CSR}" \
   -CA "${CA_CRT}" -CAkey "${CA_KEY}" -CAcreateserial \
-  -out "${SERVER_CRT}" -days 825 -sha256 -extfile "${EXT_FILE}"
+  -out "${SERVER_CRT}" -days "${CERT_DAYS}" -sha256 -extfile "${EXT_FILE}"
 
 # Restrict permissions:
 # - ca.key stays root-only (0600) — the web service never needs it
